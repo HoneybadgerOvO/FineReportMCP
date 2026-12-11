@@ -163,9 +163,9 @@ finereport-mcp-setup --doctor        # 仅做环境体检，不改文件
 
 ---
 
-## 5. 和 `finereport-dev-workbench` 技能配合用效果更好
-
-如果你同时启用了 `finereport-dev-workbench` 技能，两者的分工非常清晰：
+## 5. 和 `finereport-workbench` 技能配合用效果更好
+链接：https://github.com/HoneybadgerOvO/FineReport_WorkBench
+如果你同时启用了 `finereport-workbench` 技能，两者的分工非常清晰：
 - **技能当大脑**：负责把模糊需求变成《数据资产卡》和《口径确认单》，提供跨方言 SQL 模式（同比/环比/TopN/多选 `IN`）、`.cpt` 层次坐标/行式引擎建议与点击级操作指导；
 - **MCP 当手脚**：负责去库里查真实字段、在库里试跑 SQL、把确认好的代码安全写进模板、最后在预览服务里验收。
 
