@@ -114,12 +114,25 @@ def inspect_template(path: Path) -> dict[str, Any]:
             }
         )
 
-    # 2. 模板级参数
+    # 2. 模板级参数（兼容根级 <Parameters> 与 11.x <ReportParameterAttr>/<Parameter>）
     template_params: list[str] = []
-    for p_attr in root.findall("./Parameters/Parameter/Attributes"):
+    for p_attr in root.findall("./Parameters/Parameter/Attributes") + root.findall(
+        "./ReportParameterAttr/Parameter/Attributes"
+    ):
         pname = p_attr.attrib.get("name", "").strip()
         if pname and pname not in template_params:
             template_params.append(pname)
+
+    # 2b. 引用的服务器数据集（单元格绑定了 dsName 但不在当前模板 <TableDataMap> 内）
+    local_ds_names = {d["name"] for d in datasets}
+    referenced_server_datasets = sorted(
+        {
+            attr.attrib.get("dsName", "").strip()
+            for attr in root.findall(".//O[@t='DSColumn']/Attributes")
+            if attr.attrib.get("dsName", "").strip()
+            and attr.attrib.get("dsName", "").strip() not in local_ds_names
+        }
+    )
 
     # 3. 控件与 JS 事件
     widgets: list[dict[str, Any]] = []
@@ -222,6 +235,7 @@ def inspect_template(path: Path) -> dict[str, Any]:
         "release_version": root.attrib.get("releaseVersion", ""),
         "hygiene": hygiene,
         "datasets": datasets,
+        "referenced_server_datasets": referenced_server_datasets,
         "template_params": template_params,
         "widgets_count": len(widgets),
         "widgets": widgets,
@@ -408,8 +422,10 @@ def patch_js_event(
     target_widget: str,
     event_type: str,
     js_code: str,
+    *,
+    insert_if_missing: bool = True,
 ) -> dict[str, Any]:
-    """定点替换指定控件下对应事件类型的 JS 代码，强制写入新文件。"""
+    """定点替换（或按需新增）指定控件下对应事件类型的 JS 代码，强制写入新文件。"""
     if src.resolve() == dst.resolve():
         raise ValueError("output_viewlet 不能与源模板相同，严禁覆盖原版文件")
     if dst.exists():
@@ -424,27 +440,47 @@ def patch_js_event(
         re.S | re.I,
     )
     lst_matches = list(lst_re.finditer(widget_block))
-    if len(lst_matches) != 1:
+    safe_js = _safe_cdata_payload(js_code.strip())
+
+    if len(lst_matches) == 1:
+        lm = lst_matches[0]
+        lst_body = lm.group(2)
+        c_re = re.compile(r"(<Content>\s*)(?:<!\[CDATA\[(.*?)\]\]>|(.*?))(\s*</Content>)", re.S)
+        c_matches = list(c_re.finditer(lst_body))
+        if len(c_matches) != 1:
+            raise ValueError(f"事件 '{event_type}' 内 <Content> 唯一性断言失败：匹配到 {len(c_matches)} 处")
+
+        cm = c_matches[0]
+        old_js = (cm.group(2) if cm.group(2) is not None else cm.group(3) or "").strip()
+        new_lst_body = (
+            lst_body[: cm.start()]
+            + f"{cm.group(1)}<![CDATA[{safe_js}]]>{cm.group(4)}"
+            + lst_body[cm.end() :]
+        )
+        new_widget_block = widget_block[: lm.start(2)] + new_lst_body + widget_block[lm.end(2) :]
+        action = "updated"
+    elif len(lst_matches) == 0 and insert_if_missing:
+        wn_m = re.search(rf'<WidgetName\s+name="{re.escape(target_widget)}"\s*/>', widget_block, re.I)
+        if not wn_m:
+            raise ValueError(f"控件 '{target_widget}' 内未找到 <WidgetName> 插入锚点")
+        safe_ev = xml_escape(event_type.strip(), {'"': "&quot;"})
+        listener_xml = (
+            f'<Listener event="{safe_ev}">\n'
+            '<JavaScript class="com.fr.js.JavaScriptImpl">\n'
+            "<Parameters/>\n"
+            "<Content>\n"
+            f"<![CDATA[{safe_js}]]></Content>\n"
+            "</JavaScript>\n"
+            "</Listener>\n"
+        )
+        new_widget_block = widget_block[: wn_m.start()] + listener_xml + widget_block[wn_m.start() :]
+        old_js = ""
+        action = "inserted"
+    else:
         raise ValueError(
             f"控件 '{target_widget}' 下事件 '{event_type}' 唯一性断言失败：匹配到 {len(lst_matches)} 处"
         )
 
-    lm = lst_matches[0]
-    lst_body = lm.group(2)
-    c_re = re.compile(r"(<Content>\s*)(?:<!\[CDATA\[(.*?)\]\]>|(.*?))(\s*</Content>)", re.S)
-    c_matches = list(c_re.finditer(lst_body))
-    if len(c_matches) != 1:
-        raise ValueError(f"事件 '{event_type}' 内 <Content> 唯一性断言失败：匹配到 {len(c_matches)} 处")
-
-    cm = c_matches[0]
-    old_js = (cm.group(2) if cm.group(2) is not None else cm.group(3) or "").strip()
-    safe_js = _safe_cdata_payload(js_code.strip())
-    new_lst_body = (
-        lst_body[: cm.start()]
-        + f"{cm.group(1)}<![CDATA[{safe_js}]]>{cm.group(4)}"
-        + lst_body[cm.end() :]
-    )
-    new_widget_block = widget_block[: lm.start(2)] + new_lst_body + widget_block[lm.end(2) :]
     new_text = text[:w_start] + new_widget_block + text[w_end:]
     hygiene = _write_lf_utf8(dst, new_text)
 
@@ -452,6 +488,7 @@ def patch_js_event(
         "widget": target_widget,
         "container_tag": tag_name,
         "event_type": event_type,
+        "action": action,
         "old_js": old_js,
         "new_js": js_code.strip(),
         "hygiene": hygiene,

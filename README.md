@@ -1,5 +1,7 @@
 # FineReport MCP (`finereport-mcp`)
 
+> 新手上手与 Antigravity / WorkBuddy / 小e 挂载指南，请见 [完整实战使用教程](USER_GUIDE.md)。
+
 面向 **FineReport 11.x**（兼容设计器本地 `reportlets/` 与内置/测试服决策平台）的 FastMCP Server，内置 SQL/JS/FRM 静态门禁，让 AI 安全接管从「只读查库 → 解析/新建报表 → 参数同步 → 门禁改写 → 预览验收」的完整开发链路。
 
 ## 核心特性
@@ -23,15 +25,37 @@
 
 ## 安装与配置
 
-### 1. 创建环境并安装（Python ≥ 3.10）
+### 方式一：一键安装与配置（推荐）
+
+克隆仓库后直接运行对应平台的一键脚本，会自动创建 `.venv`、安装依赖、引导填写 `.env` 并安全合并写入 Antigravity / WorkBuddy / Claude Desktop 配置（保留原有其他 MCP，并在写入前自动备份），最后执行环境体检：
+
+```powershell
+# Windows (PowerShell)
+.\setup.ps1
+# 可选：同时安装外部数据库驱动或 Playwright 截图依赖
+# .\setup.ps1 -WithDb -WithBrowser
+```
+
+```bash
+# macOS / Linux
+./setup.sh
+# 可选：./setup.sh --with-db --with-browser
+```
+
+如果已经在已有 Python 环境中安装过本包，也可以直接运行 CLI 向导或只读体检：
+
+```bash
+finereport-mcp-setup                 # 交互式向导
+finereport-mcp-setup --doctor        # 仅运行环境体检（不修改任何文件）
+```
+
+### 方式二：手动安装与配置（Python ≥ 3.10）
 
 ```bash
 pip install -e .
 # 如需连接外部数据库或启用无头截图验收，按需加装可选依赖：
 # pip install -e ".[db,browser]"
 ```
-
-### 2. 配置 `.env`
 
 复制 `.env.example` 为 `.env`，填入你的 FineReport 安装目录或直接通过系统环境变量注入：
 
@@ -67,7 +91,7 @@ FR_BASE_URL=http://localhost:8075/webroot/decision
 
 ```bash
 # 运行独立自包含单元测试（不依赖本机 FineReport 安装目录）
-python -B -m unittest tests/test_finereport_mcp.py -v
+python -B -m unittest tests/test_finereport_mcp.py tests/test_setup_cli.py -v
 
 # 运行全部测试（包含可选的本机 FineReport 11.x 实机集成测试，未安装时自动跳过）
 python -B -m unittest discover -s tests -v

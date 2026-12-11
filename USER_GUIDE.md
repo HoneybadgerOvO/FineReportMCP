@@ -20,7 +20,30 @@
 
 ---
 
-## 2. 使用前准备
+## 2. 快速开始（推荐一键配置）
+
+### 方式 A：一键安装与挂载（新手推荐）
+
+克隆仓库后，在仓库根目录直接运行对应脚本，会自动建立 `.venv`、安装 `finereport-mcp`、交互式生成 `.env` 并自动合并挂载到 Antigravity / WorkBuddy / Claude Desktop（写入前自动备份，不覆盖其他已配置的 MCP）：
+
+```powershell
+# Windows (PowerShell)
+.\setup.ps1
+```
+
+```bash
+# macOS / Linux
+./setup.sh
+```
+
+已安装过本包时，也可以随时运行：
+
+```bash
+finereport-mcp-setup                 # 重新运行配置向导
+finereport-mcp-setup --doctor        # 仅做环境体检，不改文件
+```
+
+### 方式 B：手动安装与准备 `.env`
 
 1. **确认 FineReport 11.x 目录与运行环境**
    - 准备好 FineReport 安装目录 `<FR_HOME>`，确认里面存在 `webapps/webroot/WEB-INF/reportlets`（模板目录）和 `webapps/webroot/help/FRDemo.db`（个人版演示库）。
@@ -49,23 +72,28 @@
 
 ## 3. 如何挂载 MCP
 
-在你的 MCP 客户端（Antigravity / WorkBuddy（连接器） / Codex / Claude Desktop）的 MCP 配置文件里写入下面这段配置，并重启或刷新 MCP 服务：
+`finereport-mcp` 采用 STDIO 传输，支持挂载到 Antigravity、WorkBuddy、小e、Codex、Claude Desktop 等客户端：
 
-json
+- **Antigravity**：编辑全局配置文件 `~/.gemini/config/mcp_config.json`（Windows 为 `%USERPROFILE%\.gemini\config\mcp_config.json`），将 `"finereport"` 节点合并到 `"mcpServers"` 中；刷新后可在界面 **Additional Options (`...`) > MCP Servers** 查看已挂载的 13 个工具。
+- **WorkBuddy**：编辑 `%USERPROFILE%\.workbuddy\mcp.json`（或 `~/.workbuddy/mcp.json`），或在界面「连接器 / MCP 管理」新增 STDIO 服务。
+- **小e / 其他 STDIO 客户端**：导入下方 JSON，或按表单填写 `command`、`args` 与 `env`（菜单位置以客户端当前版本为准）。
+
+```json
 {
   "mcpServers": {
     "finereport": {
-      "command": "C:\\Users\\15204\\miniconda3\\envs\\fr-mcp\\python.exe",
+      "command": "<PYTHON_PATH>",
       "args": ["-B", "-m", "finereport_mcp.server"],
       "env": {
         "PYTHONIOENCODING": "utf-8",
-        "FR_MCP_ENV_FILE": "C:\\Users\\15204\\Desktop\\workspace-AG\\finereport-mcp\\.env"
+        "FR_MCP_ENV_FILE": "<PROJECT_DIR>/.env"
       }
     }
   }
 }
+```
 
-加上 FR_MCP_ENV_FILE 后，不管你当前在哪个项目目录下开对话，MCP 都能稳定读取本机 .env 里的 FineReport 11.0 路径。刷新后在工具列表看到 fr_env_status 等 13 个工具即代表接入成功。
+> **Windows 路径提醒**：JSON 字符串里的反斜杠须双写（如 `D:\\envs\\fr-mcp\\python.exe`）或改用正斜杠 `/`；加上 `FR_MCP_ENV_FILE` 后，无论你在哪个工作区开新对话，MCP 都能稳定读取同一份 `.env` 里的 FineReport 路径。刷新后在工具列表看到 `fr_env_status` 等 13 个工具即代表接入成功。
 
 ### 挂载后第一句验收 + 常见启动报错排查
 

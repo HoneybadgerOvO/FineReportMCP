@@ -1,3 +1,4 @@
+LICENSE
 README.md
 pyproject.toml
 src/finereport_mcp/__init__.py
@@ -6,6 +7,7 @@ src/finereport_mcp/db_probe.py
 src/finereport_mcp/gates.py
 src/finereport_mcp/preview_client.py
 src/finereport_mcp/server.py
+src/finereport_mcp/setup_cli.py
 src/finereport_mcp/xml_engine.py
 src/finereport_mcp.egg-info/PKG-INFO
 src/finereport_mcp.egg-info/SOURCES.txt
@@ -13,4 +15,10 @@ src/finereport_mcp.egg-info/dependency_links.txt
 src/finereport_mcp.egg-info/entry_points.txt
 src/finereport_mcp.egg-info/requires.txt
 src/finereport_mcp.egg-info/top_level.txt
+src/finereport_mcp/validators/__init__.py
+src/finereport_mcp/validators/frm_validator.py
+src/finereport_mcp/validators/js_validator.py
+src/finereport_mcp/validators/sql_validator.py
 tests/test_finereport_mcp.py
+tests/test_local_integration.py
+tests/test_setup_cli.py

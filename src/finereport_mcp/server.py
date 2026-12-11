@@ -196,9 +196,10 @@ def fr_patch_js_event(
     event_type: str,
     js_code: str,
     allow_domains: list[str] | None = None,
+    insert_if_missing: bool = True,
     output_viewlet: str | None = None,
 ) -> dict[str, Any]:
-    """先跑 JS 门禁（node --check + J02-J11，FAIL 阻断），再定点替换控件事件 JS 并输出新版本文件。"""
+    """先跑 JS 门禁（node --check + J02-J11，FAIL 阻断），再定点替换或新增控件事件 JS 并输出新版本文件。"""
     cfg = Settings.load()
     src = resolve_viewlet_path(viewlet, cfg, must_exist=True)
 
@@ -222,7 +223,14 @@ def fr_patch_js_event(
 
     out_rel = output_viewlet or next_version_viewlet(to_viewlet_relpath(src, cfg), cfg.reportlets_dir)
     dst = resolve_viewlet_path(out_rel, cfg, must_exist=False)
-    patch_res = patch_js_event(src, dst, target_widget, event_type, normalized_js)
+    patch_res = patch_js_event(
+        src,
+        dst,
+        target_widget,
+        event_type,
+        normalized_js,
+        insert_if_missing=insert_if_missing,
+    )
     return {
         "ok": True,
         "source_viewlet": to_viewlet_relpath(src, cfg),
@@ -411,11 +419,11 @@ def fr_db_dry_run(
 def fr_preview_check(
     viewlet: str,
     params: dict[str, Any] | None = None,
-    format: str = "json",
+    format: str = "html",
     timeout_sec: int = 15,
     cookie: str | None = None,
 ) -> dict[str, Any]:
-    """单请求校验个人版 localhost:8075 预览结果，诊断 11300001 并校验返回非空。"""
+    """单请求校验个人版 localhost:8075 预览结果，诊断 11300001 并支持自动登录鉴权。"""
     return preview_check(
         viewlet,
         params=params,
