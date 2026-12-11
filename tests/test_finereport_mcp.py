@@ -190,6 +190,17 @@ class FineReportMcpUnitTests(unittest.TestCase, _SandboxEnvMixin):
         val_frm = fr_validate_template("sample.frm")
         self.assertTrue(val_frm["passed"])
 
+        # 无既有 <Listener> 时自动插入新事件
+        inserted_js = fr_patch_js_event(
+            "sample_v3.cpt",
+            "region",
+            "afterinit",
+            'if (!this.getValue()) { this.setValue("华东"); }',
+        )
+        self.assertTrue(inserted_js["ok"])
+        self.assertEqual(inserted_js["patch"]["action"], "inserted")
+        self.assertTrue(fr_validate_template("sample_v4.cpt")["passed"])
+
     def test_04_create_cpt_from_sql_and_upsert_param(self) -> None:
         # 1) 拦截 SELECT *
         bad = fr_create_cpt_from_sql(
@@ -285,10 +296,12 @@ class FineReportMcpUnitTests(unittest.TestCase, _SandboxEnvMixin):
         self.assertIn("information_schema.tables", pg["sql"])
 
     def test_06_preview_token_login_and_401_retry(self) -> None:
+        import urllib.error
+
         with self.env_file.open("a", encoding="utf-8", newline="\n") as env_patch:
             env_patch.write("FR_USERNAME=svc_reader\nFR_PASSWORD=demo_secret\n")
 
-        calls: list[str] = []
+        calls: list[tuple[str, dict[str, str]]] = []
 
         class _FakeResp:
             def __init__(self, status: int, url: str, body: bytes) -> None:
@@ -308,6 +321,7 @@ class FineReportMcpUnitTests(unittest.TestCase, _SandboxEnvMixin):
             def __exit__(self, *args: object) -> None:
                 return None
 
+        # 场景 A：11.0 POST /login 返回 accessToken，通过请求头 fine_auth_token 鉴权并在 401 时重取一次
         token_seq = iter(["tok_1", "tok_2"])
         fetch_seq = iter(
             [
@@ -318,10 +332,11 @@ class FineReportMcpUnitTests(unittest.TestCase, _SandboxEnvMixin):
 
         def fake_urlopen(req: object, timeout: float = 10) -> _FakeResp:
             full_url = getattr(req, "full_url", "")
-            calls.append(full_url)
-            if "/token/login" in full_url:
+            hdrs = dict(getattr(req, "headers", {}))
+            calls.append((full_url, hdrs))
+            if full_url.endswith("/login"):
                 tok = next(token_seq)
-                payload = json.dumps({"data": {"access_token": tok, "expires_in": 3600}}).encode("utf-8")
+                payload = json.dumps({"data": {"accessToken": tok, "validity": -1}}).encode("utf-8")
                 return _FakeResp(200, full_url, payload)
             st, final_u, body = next(fetch_seq)
             return _FakeResp(st, final_u, body)
@@ -330,12 +345,36 @@ class FineReportMcpUnitTests(unittest.TestCase, _SandboxEnvMixin):
             res = preview_check("sample.cpt", fmt="json")
 
         self.assertTrue(res["ok"])
-        self.assertEqual(res["auth_mode"], "token_login")
+        self.assertEqual(res["auth_mode"], "login_token")
         self.assertEqual(res["row_count"], 1)
-        self.assertIn("access_token=<REDACTED>", res["url"])
         self.assertNotIn("tok_1", res["url"])
         self.assertNotIn("tok_2", res["url"])
-        self.assertEqual(sum(1 for c in calls if "/token/login" in c), 2)
+        self.assertEqual(sum(1 for u, _ in calls if u.endswith("/login")), 2)
+        view_hdrs = [h for u, h in calls if "/view/report" in u]
+        self.assertIn("fine_auth_token=tok_2", view_hdrs[-1].get("Cookie", ""))
+
+        # 场景 B：/login 返回 404 时回退 /token/login
+        clear_token_cache()
+        fb_calls: list[str] = []
+
+        def fake_fallback(req: object, timeout: float = 10) -> _FakeResp:
+            full_url = getattr(req, "full_url", "")
+            fb_calls.append(full_url)
+            if full_url.endswith("/token/login"):
+                return _FakeResp(
+                    200,
+                    full_url,
+                    json.dumps({"data": {"access_token": "tok_fb", "expires_in": 3600}}).encode("utf-8"),
+                )
+            if full_url.endswith("/login"):
+                raise urllib.error.HTTPError(full_url, 404, "Not Found", {}, None)
+            return _FakeResp(200, full_url, b"<html><body>OK</body></html>")
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_fallback):
+            res_fb = preview_check("sample.cpt", fmt="html")
+
+        self.assertTrue(res_fb["ok"])
+        self.assertTrue(any(u.endswith("/token/login") for u in fb_calls))
 
     def test_07_fastmcp_server_registration(self) -> None:
         tools = asyncio.run(mcp.list_tools())

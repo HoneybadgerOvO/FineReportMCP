@@ -1,2 +1,3 @@
 [console_scripts]
 finereport-mcp = finereport_mcp.server:main
+finereport-mcp-setup = finereport_mcp.setup_cli:main

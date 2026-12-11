@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "finereport-mcp"
-version = "0.2.0"
+version = "0.3.0"
 description = "FineReport 11.x MCP Server：模板解析、新建报表、参数同步、内置门禁校验、只读库探查与预览闭环"
 readme = "README.md"
 license = {text = "MIT"}
@@ -29,6 +29,7 @@ browser = ["playwright>=1.45"]
 
 [project.scripts]
 finereport-mcp = "finereport_mcp.server:main"
+finereport-mcp-setup = "finereport_mcp.setup_cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

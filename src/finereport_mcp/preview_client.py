@@ -21,38 +21,58 @@ def clear_token_cache() -> None:
     _TOKEN_CACHE.clear()
 
 
+def _post_json(url: str, body: dict[str, Any], timeout: int) -> dict[str, Any]:
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json", "User-Agent": "finereport-mcp/0.2"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
 def _login_token(cfg: Settings, timeout: int = 10) -> str:
-    """调用决策平台 token/login 获取 access_token（带缓存与提前 60 秒过期）。"""
+    """获取决策平台 accessToken：优先 POST /login（11.0 常用），404 时回退 /token/login。"""
     key = (cfg.base_url, cfg.fr_username)
     cached = _TOKEN_CACHE.get(key)
     if cached and time.time() < cached[1]:
         return cached[0]
 
-    url = f"{cfg.base_url}/token/login"
-    payload = json.dumps(
-        {
-            "username": cfg.fr_username,
-            "password": cfg.fr_password,
-            "decrypt": True,
-            "validity": -1,
-        }
-    ).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=payload,
-        headers={"Content-Type": "application/json", "User-Agent": "finereport-mcp/0.2"},
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        body = json.loads(resp.read().decode("utf-8"))
+    body: dict[str, Any]
+    try:
+        body = _post_json(
+            f"{cfg.base_url}/login",
+            {
+                "username": cfg.fr_username,
+                "password": cfg.fr_password,
+                "validity": -1,
+                "encrypted": False,
+            },
+            timeout,
+        )
+    except urllib.error.HTTPError as exc:
+        if exc.code != 404:
+            raise
+        body = _post_json(
+            f"{cfg.base_url}/token/login",
+            {
+                "username": cfg.fr_username,
+                "password": cfg.fr_password,
+                "decrypt": True,
+                "validity": -1,
+            },
+            timeout,
+        )
 
     data = body.get("data") or {}
-    token = data.get("access_token", "")
+    token = data.get("accessToken") or data.get("access_token") or ""
     if not token:
-        raise RuntimeError(f"token/login 未返回 access_token: {body.get('message', 'unknown')}")
-    expires_in = int(data.get("expires_in", 7200) or 7200)
-    expire_at = time.time() + max(60, expires_in - 60)
-    _TOKEN_CACHE[key] = (token, expire_at)
+        raise RuntimeError(f"登录接口未返回 accessToken: {body.get('message', 'unknown')}")
+
+    raw_exp = data.get("expires_in")
+    ttl = max(60, int(raw_exp) - 60) if isinstance(raw_exp, (int, float)) and raw_exp > 0 else 3600
+    _TOKEN_CACHE[key] = (token, time.time() + ttl)
     return token
 
 
@@ -98,12 +118,16 @@ def _fetch_report(
     query_params: dict[str, str],
     *,
     cookie: str | None,
+    auth_token: str | None,
     timeout_sec: int,
 ) -> tuple[int, str, bytes]:
     url = f"{base_url}/view/report?{urllib.parse.urlencode(query_params)}"
     headers = {"User-Agent": "finereport-mcp/0.2"}
     if cookie:
         headers["Cookie"] = cookie
+    elif auth_token:
+        headers["Cookie"] = f"fine_auth_token={auth_token}"
+        headers["Authorization"] = f"Bearer {auth_token}"
     req = urllib.request.Request(url, headers=headers, method="GET")
     try:
         with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
@@ -113,19 +137,25 @@ def _fetch_report(
 
 
 def _redact_url_token(url: str) -> str:
-    return re.sub(r"(access_token=)[^&]+", r"\1<REDACTED>", url)
+    return re.sub(r"((?:access_token|fine_auth_token)=)[^&]+", r"\1<REDACTED>", url)
+
+
+def _is_login_redirect(final_url: str, text: str) -> bool:
+    return ("/login" in final_url.lower()) or (
+        "decision/login" in text.lower() and "<title>" in text.lower()
+    )
 
 
 def preview_check(
     viewlet: str,
     *,
     params: dict[str, Any] | None = None,
-    fmt: str = "json",
+    fmt: str = "html",
     timeout_sec: int = 15,
     cookie: str | None = None,
     settings: Settings | None = None,
 ) -> dict[str, Any]:
-    """校验决策平台预览/JSON 取数结果；支持 cookie、自动 token/login 重取与个人版无鉴权直连。"""
+    """校验决策平台预览/导出结果；支持 cookie、自动 /login 鉴权重试与 11300001 诊断。"""
     cfg = settings or Settings.load()
     target = resolve_viewlet_path(viewlet, cfg, must_exist=True)
     rel = to_viewlet_relpath(target, cfg)
@@ -137,17 +167,23 @@ def preview_check(
         q[str(k)] = str(v)
 
     use_auto_token = (not cookie) and bool(cfg.fr_username and cfg.fr_password)
-    auth_mode = "cookie" if cookie else ("token_login" if use_auto_token else "none")
+    auth_mode = "cookie" if cookie else ("login_token" if use_auto_token else "none")
 
     try:
-        if use_auto_token:
-            q["access_token"] = _login_token(cfg)
-        status, final_url, raw = _fetch_report(cfg.base_url, q, cookie=cookie, timeout_sec=timeout_sec)
-        # 401/403 时清缓存并刷新 token 重试一次
-        if use_auto_token and status in (401, 403):
+        token = _login_token(cfg) if use_auto_token else None
+        status, final_url, raw = _fetch_report(
+            cfg.base_url, q, cookie=cookie, auth_token=token, timeout_sec=timeout_sec
+        )
+        text = raw.decode("utf-8", errors="replace")
+        redirected_login = _is_login_redirect(final_url, text)
+        if use_auto_token and (status in (401, 403) or redirected_login):
             _TOKEN_CACHE.pop((cfg.base_url, cfg.fr_username), None)
-            q["access_token"] = _login_token(cfg)
-            status, final_url, raw = _fetch_report(cfg.base_url, q, cookie=cookie, timeout_sec=timeout_sec)
+            token = _login_token(cfg)
+            status, final_url, raw = _fetch_report(
+                cfg.base_url, q, cookie=cookie, auth_token=token, timeout_sec=timeout_sec
+            )
+            text = raw.decode("utf-8", errors="replace")
+            redirected_login = _is_login_redirect(final_url, text)
     except Exception as exc:
         return {
             "ok": False,
@@ -157,15 +193,13 @@ def preview_check(
             "hint": "预览请求或鉴权失败，请确认服务在线及 FR_USERNAME/FR_PASSWORD（如启用）正确",
         }
 
-    text = raw.decode("utf-8", errors="replace")
-    redirected_login = ("/login" in final_url.lower()) or (
-        "decision/login" in text.lower() and "<title>" in text.lower()
-    )
     diag = _diagnose_11300001(text)
+    ok = (200 <= status < 300) and not redirected_login and diag is None
 
     result: dict[str, Any] = {
-        "ok": (200 <= status < 300) and not redirected_login and diag is None,
+        "ok": ok,
         "viewlet": rel,
+        "format": fmt,
         "auth_mode": auth_mode,
         "url": _redact_url_token(f"{cfg.base_url}/view/report?{urllib.parse.urlencode(q)}"),
         "status": status,
@@ -184,10 +218,13 @@ def preview_check(
             elif isinstance(payload, dict):
                 result["keys"] = list(payload.keys())[:20]
         except json.JSONDecodeError:
-            result["json_parse_error"] = True
-            result["body_preview"] = text[:400]
+            if text.lstrip().startswith("<"):
+                result["note"] = "当前版本 format=json 返回 HTML 预览页壳，建议直接用 format=html 校验"
+            else:
+                result["json_parse_error"] = True
+            result["body_preview"] = text[:300]
     else:
-        result["body_preview"] = text[:400]
+        result["body_preview"] = text[:300]
 
     return result
 
@@ -213,14 +250,14 @@ def preview_screenshot(
             "message": "当前环境未安装 playwright；如需截图验收，请安装 playwright 并执行 playwright install chromium",
         }
 
-    q: dict[str, str] = {"viewlet": rel}
+    q = {"viewlet": rel}
     for k, v in (params or {}).items():
         q[str(k)] = str(v)
     if cfg.fr_username and cfg.fr_password:
         try:
-            q["access_token"] = _login_token(cfg)
+            q["fine_auth_token"] = _login_token(cfg)
         except Exception as exc:
-            return {"supported": True, "ok": False, "viewlet": rel, "error": f"token/login 失败: {exc}"}
+            return {"supported": True, "ok": False, "viewlet": rel, "error": f"登录鉴权失败: {exc}"}
 
     url = f"{cfg.base_url}/view/report?{urllib.parse.urlencode(q)}"
     from playwright.sync_api import sync_playwright
