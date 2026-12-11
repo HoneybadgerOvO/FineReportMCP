@@ -1,7 +1,5 @@
 # FineReport MCP (`finereport-mcp`)
 
-> 新手上手与 WorkBuddy / 小e 挂载指南，请见 [完整实战使用教程](docs/USER_GUIDE.md)。
-
 面向 **FineReport 11.x**（兼容设计器本地 `reportlets/` 与内置/测试服决策平台）的 FastMCP Server，内置 SQL/JS/FRM 静态门禁，让 AI 安全接管从「只读查库 → 解析/新建报表 → 参数同步 → 门禁改写 → 预览验收」的完整开发链路。
 
 ## 核心特性
