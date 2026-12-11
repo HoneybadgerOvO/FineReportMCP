@@ -1,0 +1,2 @@
+[console_scripts]
+finereport-mcp = finereport_mcp.server:main

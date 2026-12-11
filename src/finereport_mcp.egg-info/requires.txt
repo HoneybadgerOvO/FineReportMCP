@@ -1,0 +1,7 @@
+fastmcp>=2.0.0
+
+[browser]
+playwright>=1.45
+
+[db]
+sqlalchemy>=2.0
