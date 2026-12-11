@@ -1,6 +1,6 @@
 # FineReport MCP (`finereport-mcp`)
 
-> 新手上手与 Antigravity / WorkBuddy / 小e 挂载指南，请见 [完整实战使用教程](USER_GUIDE.md)。
+> 新手上手与桌面端ai挂载指南，请见 [完整实战使用教程](USER_GUIDE.md)。
 
 面向 **FineReport 11.x**（兼容设计器本地 `reportlets/` 与内置/测试服决策平台）的 FastMCP Server，内置 SQL/JS/FRM 静态门禁，让 AI 安全接管从「只读查库 → 解析/新建报表 → 参数同步 → 门禁改写 → 预览验收」的完整开发链路。
 
@@ -27,7 +27,7 @@
 
 ### 方式一：一键安装与配置（推荐）
 
-克隆仓库后直接运行对应平台的一键脚本，会自动创建 `.venv`、安装依赖、引导填写 `.env` 并安全合并写入 Antigravity / WorkBuddy / Claude Desktop 配置（保留原有其他 MCP，并在写入前自动备份），最后执行环境体检：
+克隆仓库后直接运行对应平台的一键脚本，会自动创建 `.venv`、安装依赖、引导填写 `.env` 并安全合并写入配置（保留原有其他 MCP，并在写入前自动备份），最后执行环境体检：
 
 ```powershell
 # Windows (PowerShell)
@@ -70,7 +70,7 @@ FR_BASE_URL=http://localhost:8075/webroot/decision
 
 ## MCP 客户端配置示例
 
-将以下配置加入支持 stdio MCP 的客户端（如 Antigravity / WorkBuddy / Claude Desktop / Codex）：
+将以下配置加入支持 stdio MCP 的客户端：
 
 ```json
 {
