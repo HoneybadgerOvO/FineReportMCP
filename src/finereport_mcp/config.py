@@ -4,11 +4,27 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+
+
+def get_app_root() -> Path:
+    """返回应用根目录：冻结 .exe 模式返回可执行文件所在目录，否则返回源码仓库根目录。"""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return PROJECT_ROOT
+
+
+def default_env_path() -> Path:
+    """默认 .env 路径：优先读取环境变量 FR_MCP_ENV_FILE，否则位于应用根目录。"""
+    env_override = os.environ.get("FR_MCP_ENV_FILE", "").strip()
+    if env_override:
+        return Path(env_override).expanduser()
+    return get_app_root() / ".env"
 
 
 def _parse_env_file(env_path: Path) -> dict[str, str]:
@@ -42,11 +58,7 @@ class Settings:
 
     @classmethod
     def load(cls, env_file: Path | None = None) -> "Settings":
-        target_env = env_file or (
-            Path(os.environ["FR_MCP_ENV_FILE"])
-            if os.environ.get("FR_MCP_ENV_FILE")
-            else PROJECT_ROOT / ".env"
-        )
+        target_env = env_file or default_env_path()
         file_vars = _parse_env_file(target_env)
 
         def get(name: str, default: str = "") -> str:
@@ -106,6 +118,17 @@ def resolve_viewlet_path(
 
     root = cfg.reportlets_dir.resolve()
     target = (root / cleaned).resolve()
+    if cleaned.lower().startswith("reportlets/") and not target.exists():
+        stripped = cleaned[len("reportlets/") :]
+        if stripped:
+            alt = (root / stripped).resolve()
+            try:
+                alt.relative_to(root)
+                if not must_exist or alt.is_file():
+                    cleaned = stripped
+                    target = alt
+            except ValueError:
+                pass
     try:
         target.relative_to(root)
     except ValueError as exc:

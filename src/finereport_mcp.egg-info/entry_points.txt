@@ -1,3 +1,4 @@
 [console_scripts]
 finereport-mcp = finereport_mcp.server:main
+finereport-mcp-gui = finereport_mcp.setup_gui:main
 finereport-mcp-setup = finereport_mcp.setup_cli:main

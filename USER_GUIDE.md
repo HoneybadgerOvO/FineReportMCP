@@ -20,11 +20,27 @@
 
 ---
 
-## 2. 快速开始（推荐一键配置）
+## 2. 快速开始（图形界面 / 双击免敲命令）
 
-### 方式 A：一键安装与挂载（新手推荐）
+### 方式 A：直接下载 `FineReport-MCP.exe`（最简单，免装 Python）
 
-克隆仓库后，在仓库根目录直接运行对应脚本，会自动建立 `.venv`、安装 `finereport-mcp`、交互式生成 `.env` 并自动合并挂载到 Antigravity / WorkBuddy / Claude Desktop（写入前自动备份，不覆盖其他已配置的 MCP）：
+1. 在 GitHub Releases 下载 `FineReport-MCP.exe`，放到你顺手的工具目录（例如 `D:\Tools\FineReport-MCP\`）。
+2. **直接双击 `FineReport-MCP.exe`** 打开中文图形配置窗口：
+   - 点击第一行「浏览...」选中你的 FineReport 安装目录（界面会自动填充 `reportlets` 和 `FRDemo.db` 路径并标绿验证）；
+   - 如果平台开了登录校验，填入账号和密码（可选）；
+   - 勾选你要用的客户端（默认已勾选 `Antigravity` 和 `WorkBuddy`）；
+   - 点击 **「一键保存并挂载」**。
+3. 工具会自动在 `.exe` 同目录生成 `.env` 并自动备份、合并写入客户端配置文件（绝不会覆盖你原本配置的其他 MCP）。如需给「小e」等其他客户端使用，点 **「复制通用 JSON」** 即可。
+
+### 方式 B：下载了源码仓库 — 双击 `setup.cmd`
+
+如果你从 GitHub 下载或克隆了源码（且电脑上有 Python 3.10+）：
+
+1. 直接**双击仓库根目录的 `setup.cmd`**（不会遇到 PowerShell 权限报错）；
+2. 它会自动建好 `.venv`、装好依赖，随后直接弹出**可视化配置窗口**；
+3. 按上面同样步骤浏览选择 FineReport 目录并点击 **「一键保存并挂载」** 即可。
+
+### 方式 C：命令行脚本 / 手动配置（适合终端或 macOS / Linux）
 
 ```powershell
 # Windows (PowerShell)
@@ -39,11 +55,12 @@
 已安装过本包时，也可以随时运行：
 
 ```bash
-finereport-mcp-setup                 # 重新运行配置向导
+finereport-mcp-gui                   # 打开图形配置界面
+finereport-mcp-setup                 # 命令行交互式向导
 finereport-mcp-setup --doctor        # 仅做环境体检，不改文件
 ```
 
-### 方式 B：手动安装与准备 `.env`
+如果你希望手动配置或自己从源码打包 `.exe`：
 
 1. **确认 FineReport 11.x 目录与运行环境**
    - 准备好 FineReport 安装目录 `<FR_HOME>`，确认里面存在 `webapps/webroot/WEB-INF/reportlets`（模板目录）和 `webapps/webroot/help/FRDemo.db`（个人版演示库）。
@@ -55,7 +72,7 @@ finereport-mcp-setup --doctor        # 仅做环境体检，不改文件
    cd finereport-mcp
    pip install -e .
    ```
-   记住当前环境的 Python 解释器完整路径（记为 `<PYTHON_PATH>`，Windows 可在激活环境后执行 `where python` 查看）。
+   记住当前环境的 Python 解释器完整路径（记为 `<PYTHON_PATH>`，Windows 可在激活环境后执行 `where python` 查看）。如需自行生成单文件 `.exe`，可运行 `.\scripts\build_exe.ps1`（需要连接 MySQL 等外部只读库可加 `-IncludeDb`）。
 
 3. **准备 `.env` 配置文件**
    在项目根目录 `<PROJECT_DIR>` 下把 `.env.example` 复制为 `.env`，按实际目录修改：
@@ -72,11 +89,30 @@ finereport-mcp-setup --doctor        # 仅做环境体检，不改文件
 
 ## 3. 如何挂载 MCP
 
-`finereport-mcp` 采用 STDIO 传输，支持挂载到 Antigravity、WorkBuddy、小e、Codex、Claude Desktop 等客户端：
+`finereport-mcp` 采用 STDIO 传输，支持挂载到 Antigravity、WorkBuddy、小e、Codex、Claude Desktop 等客户端（推荐直接通过上面图形界面的「一键保存并挂载」完成）：
 
-- **Antigravity**：编辑全局配置文件 `~/.gemini/config/mcp_config.json`（Windows 为 `%USERPROFILE%\.gemini\config\mcp_config.json`），将 `"finereport"` 节点合并到 `"mcpServers"` 中；刷新后可在界面 **Additional Options (`...`) > MCP Servers** 查看已挂载的 13 个工具。
-- **WorkBuddy**：编辑 `%USERPROFILE%\.workbuddy\mcp.json`（或 `~/.workbuddy/mcp.json`），或在界面「连接器 / MCP 管理」新增 STDIO 服务。
-- **小e / 其他 STDIO 客户端**：导入下方 JSON，或按表单填写 `command`、`args` 与 `env`（菜单位置以客户端当前版本为准）。
+- **Antigravity**：配置自动写入 `~/.gemini/config/mcp_config.json`（Windows 为 `%USERPROFILE%\.gemini\config\mcp_config.json`）；刷新后可在界面 **Additional Options (`...`) > MCP Servers** 查看已挂载的 13 个工具。
+- **WorkBuddy**：配置自动写入 `%USERPROFILE%\.workbuddy\mcp.json`（或 `~/.workbuddy/mcp.json`），也可以在界面「连接器 / MCP 管理」新增 STDIO 服务。
+- **小e / 其他 STDIO 客户端**：在图形配置界面点「复制通用 JSON（小e等）」，或导入下方 JSON：
+
+独立 EXE 版示例（免 Python）：
+
+```json
+{
+  "mcpServers": {
+    "finereport": {
+      "command": "<PATH_TO_FineReport-MCP.exe>",
+      "args": ["--serve"],
+      "env": {
+        "PYTHONIOENCODING": "utf-8",
+        "FR_MCP_ENV_FILE": "<DIR>/.env"
+      }
+    }
+  }
+}
+```
+
+源码 / Python 版示例：
 
 ```json
 {
@@ -163,9 +199,9 @@ finereport-mcp-setup --doctor        # 仅做环境体检，不改文件
 
 ---
 
-## 5. 和 `finereport-workbench` 技能配合用效果更好
-链接：https://github.com/HoneybadgerOvO/FineReport_WorkBench
-如果你同时启用了 `finereport-workbench` 技能，两者的分工非常清晰：
+## 5. 和 `finereport-dev-workbench` 技能配合用效果更好
+
+如果你同时启用了 `finereport-dev-workbench` 技能，两者的分工非常清晰：
 - **技能当大脑**：负责把模糊需求变成《数据资产卡》和《口径确认单》，提供跨方言 SQL 模式（同比/环比/TopN/多选 `IN`）、`.cpt` 层次坐标/行式引擎建议与点击级操作指导；
 - **MCP 当手脚**：负责去库里查真实字段、在库里试跑 SQL、把确认好的代码安全写进模板、最后在预览服务里验收。
 
