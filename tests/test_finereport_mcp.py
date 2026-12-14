@@ -379,7 +379,7 @@ class FineReportMcpUnitTests(unittest.TestCase, _SandboxEnvMixin):
     def test_07_fastmcp_server_registration(self) -> None:
         tools = asyncio.run(mcp.list_tools())
         resources = asyncio.run(mcp.list_resources())
-        self.assertEqual(len(tools), 13)
+        self.assertEqual(len(tools), 16)
         self.assertEqual(len(resources), 2)
         self.assertEqual(
             {t.name for t in tools},
@@ -387,10 +387,13 @@ class FineReportMcpUnitTests(unittest.TestCase, _SandboxEnvMixin):
                 "fr_env_status",
                 "fr_list_templates",
                 "fr_inspect_template",
+                "fr_inspect_grid",
                 "fr_clone_template",
                 "fr_patch_dataset_sql",
                 "fr_patch_js_event",
                 "fr_create_cpt_from_sql",
+                "fr_build_cpt",
+                "fr_edit_cpt_grid",
                 "fr_upsert_param",
                 "fr_validate_template",
                 "fr_db_probe",

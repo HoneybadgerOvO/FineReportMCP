@@ -13,6 +13,208 @@ FORMULA_KEYWORDS = {
 }
 
 
+def parse_a1(coord: str) -> tuple[int, int]:
+    """将 Excel 坐标（如 'B5'、'BL12'）转换为 0-based (col, row)。"""
+    m = re.fullmatch(r"\s*([A-Za-z]{1,3})(\d+)\s*", coord or "")
+    if not m:
+        raise ValueError(f"非法单元格坐标: {coord!r}（示例: 'A1'、'BL5'）")
+    col_str, row_str = m.group(1).upper(), m.group(2)
+    col = 0
+    for ch in col_str:
+        col = col * 26 + (ord(ch) - 64)
+    row = int(row_str) - 1
+    if row < 0:
+        raise ValueError(f"单元格行号必须 >= 1: {coord!r}")
+    return col - 1, row
+
+
+def to_a1(col: int, row: int) -> str:
+    """将 0-based (col, row) 转换为 Excel 坐标（如 (1, 4) -> 'B5'）。"""
+    if col < 0 or row < 0:
+        raise ValueError(f"行列索引不能为负: col={col}, row={row}")
+    letters = ""
+    n = col + 1
+    while n > 0:
+        n, rem = divmod(n - 1, 26)
+        letters = chr(65 + rem) + letters
+    return f"{letters}{row + 1}"
+
+
+def check_xml_semantics(
+    text: str,
+    root: ET.Element,
+    reportlets_dir: Path | None = None,
+) -> dict[str, Any]:
+    """FineReport XML 语义检查（C01-C04）：提前拦阻 StAX 空行崩盘、合并重叠、假父格与超链错误。"""
+    issues: list[dict[str, Any]] = []
+
+    # C01: </ReportletName> 后出现空行会触发 FineReport StAX current state must be StartElement
+    if re.search(r"</ReportletName>[ \t]*\n[ \t]*\n", text):
+        issues.append(
+            {
+                "code": "C01",
+                "level": "FAIL",
+                "title": "</ReportletName> 后存在空行",
+                "detail": "FineReport 11.x StAX 解析器在 </ReportletName> 后的空行会报 current state must be StartElement",
+                "fix_hint": "删除 </ReportletName> 与 </JavaScript> 或 <Attr> 之间的空行",
+            }
+        )
+
+    # C02: 按每个 <CellElementList> 独立校验网格重叠与父格引用
+    for idx, cel in enumerate(root.findall(".//CellElementList")):
+        occupied: dict[tuple[int, int], str] = {}
+        overlaps: list[str] = []
+        parent_refs: list[tuple[str, str]] = []
+        for c_el in cel.findall("C"):
+            try:
+                c0 = int(c_el.attrib.get("c", "-1"))
+                r0 = int(c_el.attrib.get("r", "-1"))
+                cs = max(1, int(c_el.attrib.get("cs", "1")))
+                rs = max(1, int(c_el.attrib.get("rs", "1")))
+            except ValueError:
+                continue
+            if c0 < 0 or r0 < 0:
+                continue
+            a1 = to_a1(c0, r0)
+            for dc in range(cs):
+                for dr in range(rs):
+                    pos = (c0 + dc, r0 + dr)
+                    if pos in occupied:
+                        overlaps.append(f"{a1} 与 {occupied[pos]} 在 {to_a1(*pos)} 重叠")
+                    else:
+                        occupied[pos] = a1
+            exp = c_el.find("Expand")
+            if exp is not None:
+                for attr_name in ("left", "up"):
+                    ref = exp.attrib.get(attr_name, "").strip()
+                    if ref:
+                        parent_refs.append((a1, ref))
+
+        if overlaps:
+            issues.append(
+                {
+                    "code": "C02",
+                    "level": "FAIL",
+                    "title": "单元格合并重叠或重复坐标",
+                    "detail": f"sheet[{idx}] 存在重叠: " + "; ".join(overlaps[:5]),
+                    "fix_hint": "移除被合并区间覆盖的冗余 <C> 单元格或调整 cs/rs 跨度",
+                }
+            )
+        bad_parents: list[str] = []
+        for cell_a1, ref in parent_refs:
+            try:
+                rc, rr = parse_a1(ref)
+                if (rc, rr) not in occupied:
+                    bad_parents.append(f"{cell_a1}->{ref}")
+            except ValueError:
+                bad_parents.append(f"{cell_a1}->{ref}(格式无效)")
+        if bad_parents:
+            issues.append(
+                {
+                    "code": "C02",
+                    "level": "FAIL",
+                    "title": "父格引用指向不存在的单元格",
+                    "detail": f"sheet[{idx}] 悬空父格: " + ", ".join(bad_parents[:6]),
+                    "fix_hint": "核对 left/up 父格坐标是否真实存在",
+                }
+            )
+
+    # C03: ReportletHyperlink 必须双层 <JavaScript> 嵌套，且可选校验子表参数名
+    target_param_cache: dict[str, set[str]] = {}
+    for njs in root.findall(".//NameJavaScriptGroup/NameJavaScript"):
+        link_name = njs.attrib.get("name", "")
+        outer_js = njs.find("JavaScript")
+        if outer_js is None or outer_js.attrib.get("class") != "com.fr.js.ReportletHyperlink":
+            continue
+        inner_js = outer_js.find("JavaScript")
+        if inner_js is None or inner_js.attrib.get("class") != "com.fr.js.ReportletHyperlink":
+            issues.append(
+                {
+                    "code": "C03",
+                    "level": "FAIL",
+                    "title": "ReportletHyperlink 缺少双层 <JavaScript> 嵌套",
+                    "detail": f"超链 '{link_name}' 内层未嵌套 <JavaScript class=\"com.fr.js.ReportletHyperlink\">",
+                    "fix_hint": "使用 fr_build_cpt 或 fr_edit_cpt_grid(attach_hyperlink) 生成标准双层超链结构",
+                }
+            )
+            continue
+
+        rn = inner_js.find("ReportletName")
+        target_path = (rn.text or "").strip() if rn is not None else ""
+        if reportlets_dir is not None and target_path.lower().endswith(".cpt"):
+            rel = target_path.lstrip("/").replace("\\", "/")
+            t_file = (reportlets_dir / rel).resolve()
+            try:
+                t_file.relative_to(reportlets_dir.resolve())
+            except ValueError:
+                t_file = None
+            if t_file is not None and t_file.is_file():
+                if rel not in target_param_cache:
+                    try:
+                        t_info = inspect_template(t_file)
+                        pc = t_info.get("param_consistency") or {}
+                        target_param_cache[rel] = set(pc.get("sql_params", [])) | set(pc.get("template_params", []))
+                    except Exception:
+                        target_param_cache[rel] = set()
+                known = target_param_cache[rel]
+                if known:
+                    unknown = [
+                        p_attr.attrib.get("name", "").strip()
+                        for p_attr in inner_js.findall("./Parameters/Parameter/Attributes")
+                        if p_attr.attrib.get("name", "").strip()
+                        and not p_attr.attrib.get("name", "").strip().startswith("__")
+                        and p_attr.attrib.get("name", "").strip() not in known
+                    ]
+                    if unknown:
+                        issues.append(
+                            {
+                                "code": "C03",
+                                "level": "WARN",
+                                "title": "超链传参在目标子表中未声明",
+                                "detail": f"超链 '{link_name}' -> {rel} 传入了目标未定义参数: {unknown}",
+                                "fix_hint": f"用 fr_inspect_template 核对 {rel} 的参数名（已知: {sorted(known)}）",
+                            }
+                        )
+
+    # C04: 宽表纸张宽度检测
+    for rpt in root.findall("./Report"):
+        cw_el = rpt.find("ColumnWidth")
+        if cw_el is None or not cw_el.text:
+            continue
+        widths = []
+        for token in cw_el.text.strip().split(","):
+            token = token.strip()
+            if token:
+                try:
+                    widths.append(int(token))
+                except ValueError:
+                    pass
+        non_zero = [w for w in widths if w > 0]
+        if len(non_zero) > 12:
+            total_w = sum(non_zero)
+            ps = rpt.find("./ReportAttrSet/ReportSettings/PaperSetting/PaperSize")
+            paper_w = int(ps.attrib.get("width", "0")) if ps is not None else 0
+            if paper_w == 0 or total_w > paper_w:
+                issues.append(
+                    {
+                        "code": "C04",
+                        "level": "WARN",
+                        "title": "宽表纸张宽度不足，预览可能横向折行分页",
+                        "detail": f"可见列 {len(non_zero)} 列总宽 {total_w} EMU，超过纸张宽度 {paper_w} EMU",
+                        "fix_hint": "调用 fr_edit_cpt_grid(set_page_layout, auto_fit_paper=true) 自动扩宽纸张",
+                    }
+                )
+
+    fail_count = sum(1 for i in issues if i["level"] == "FAIL")
+    warn_count = sum(1 for i in issues if i["level"] == "WARN")
+    return {
+        "passed": fail_count == 0,
+        "fail_count": fail_count,
+        "warn_count": warn_count,
+        "issues": issues,
+    }
+
+
 def check_hygiene(raw: bytes, text: str | None = None) -> dict[str, Any]:
     """检查 BOM、CRLF/裸 CR、']AA' 转义污染及 XML 可解析性。"""
     has_bom = raw.startswith(b"\xef\xbb\xbf")
@@ -70,7 +272,7 @@ def _child_text(parent: ET.Element, tag: str) -> str:
     return el.text.strip()
 
 
-def inspect_template(path: Path) -> dict[str, Any]:
+def inspect_template(path: Path, reportlets_dir: Path | None = None) -> dict[str, Any]:
     """解析 .cpt / .frm 为结构化摘要 JSON，避免原始 XML 撑爆上下文。"""
     raw = path.read_bytes()
     text = raw.decode("utf-8-sig")
@@ -227,6 +429,8 @@ def inspect_template(path: Path) -> dict[str, Any]:
         p for p in all_sql_params if p not in all_widget_names and not p.startswith("fine_")
     )
 
+    xml_semantics = check_xml_semantics(text, root, reportlets_dir=reportlets_dir)
+
     return {
         "file": path.name,
         "template_kind": template_kind,
@@ -234,6 +438,7 @@ def inspect_template(path: Path) -> dict[str, Any]:
         "xml_version": root.attrib.get("xmlVersion", ""),
         "release_version": root.attrib.get("releaseVersion", ""),
         "hygiene": hygiene,
+        "xml_semantics": xml_semantics,
         "datasets": datasets,
         "referenced_server_datasets": referenced_server_datasets,
         "template_params": template_params,

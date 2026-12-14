@@ -68,7 +68,9 @@ def validate_frm_file(frm_path: Path) -> dict[str, Any]:
 
         for lst in root.iter("Listener"):
             ev = lst.attrib.get("event", "")
-            c_el = lst.find("./JavaScript/Content") or lst.find("Content")
+            c_el = lst.find("./JavaScript/Content")
+            if c_el is None:
+                c_el = lst.find("Content")
             js_text = (c_el.text or "").strip() if c_el is not None else ""
             if not js_text:
                 continue

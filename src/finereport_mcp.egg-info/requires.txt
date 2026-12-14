@@ -3,5 +3,8 @@ fastmcp>=2.0.0
 [browser]
 playwright>=1.45
 
+[build]
+pyinstaller>=6.0
+
 [db]
 sqlalchemy>=2.0

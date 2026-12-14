@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from .config import PROJECT_ROOT, Settings, _parse_env_file, read_finedb_datasources
+from .config import Settings, _parse_env_file, get_app_root, read_finedb_datasources
 from .preview_client import check_service_alive
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -65,15 +65,28 @@ def _detect_default_fr_home(existing_env: dict[str, str]) -> str:
     return ""
 
 
-def _build_mcp_entry(python_exe: str, env_file: Path, base_url: str) -> dict[str, Any]:
+def _build_mcp_entry(
+    python_exe: str,
+    env_file: Path,
+    base_url: str,
+    *,
+    server_exe: str | None = None,
+) -> dict[str, Any]:
+    env_block = {
+        "PYTHONIOENCODING": "utf-8",
+        "FR_MCP_ENV_FILE": str(env_file.resolve()),
+        "FR_BASE_URL": base_url,
+    }
+    if server_exe:
+        return {
+            "command": server_exe,
+            "args": ["--serve"],
+            "env": env_block,
+        }
     return {
         "command": python_exe,
         "args": ["-B", "-m", "finereport_mcp.server"],
-        "env": {
-            "PYTHONIOENCODING": "utf-8",
-            "FR_MCP_ENV_FILE": str(env_file.resolve()),
-            "FR_BASE_URL": base_url,
-        },
+        "env": env_block,
     }
 
 
@@ -156,6 +169,83 @@ def write_env_file(
     return bak
 
 
+def apply_setup_config(
+    *,
+    env_path: Path,
+    fr_home: str,
+    reportlets_dir: str,
+    demo_db: str,
+    base_url: str,
+    username: str,
+    password: str,
+    readonly_dsn: str,
+    frm_skill_dir: str,
+    clients: list[str],
+    python_exe: str = "",
+    server_exe: str = "",
+    config_path: Path | None = None,
+) -> dict[str, Any]:
+    """写入 .env 并安全合并写入目标 MCP 客户端配置，返回结构化结果。"""
+    resolved_server_exe = server_exe.strip()
+    resolved_python_exe = python_exe.strip()
+    if not resolved_server_exe and getattr(sys, "frozen", False) and not resolved_python_exe:
+        resolved_server_exe = str(Path(sys.executable).resolve())
+    if not resolved_python_exe and not resolved_server_exe:
+        resolved_python_exe = sys.executable
+
+    cleaned_base_url = base_url.strip().rstrip("/") or "http://localhost:8075/webroot/decision"
+
+    env_bak = write_env_file(
+        env_path,
+        fr_home=fr_home.strip(),
+        reportlets_dir=reportlets_dir.strip(),
+        demo_db=demo_db.strip(),
+        base_url=cleaned_base_url,
+        username=username.strip(),
+        password=password,
+        readonly_dsn=readonly_dsn.strip(),
+        frm_skill_dir=frm_skill_dir.strip(),
+    )
+
+    entry = _build_mcp_entry(
+        resolved_python_exe,
+        env_path,
+        cleaned_base_url,
+        server_exe=resolved_server_exe or None,
+    )
+    snippet_json = json.dumps({"mcpServers": {"finereport": entry}}, ensure_ascii=False, indent=2)
+
+    merged: list[dict[str, str]] = []
+    errors: list[str] = []
+
+    if config_path is not None:
+        try:
+            cfg_p, bak = merge_mcp_config(config_path, entry)
+            merged.append({"client": "custom", "path": str(cfg_p), "backup": str(bak) if bak else ""})
+        except ValueError as exc:
+            errors.append(str(exc))
+    else:
+        for raw_client in clients:
+            client = raw_client.strip().lower()
+            if not client or client == "print":
+                continue
+            try:
+                target = _client_config_path(client)
+                cfg_p, bak = merge_mcp_config(target, entry)
+                merged.append({"client": client, "path": str(cfg_p), "backup": str(bak) if bak else ""})
+            except ValueError as exc:
+                errors.append(str(exc))
+
+    return {
+        "env_path": str(env_path),
+        "env_backup": str(env_bak) if env_bak else "",
+        "entry": entry,
+        "snippet_json": snippet_json,
+        "merged": merged,
+        "errors": errors,
+    }
+
+
 def run_doctor(env_file: Path | None = None) -> dict[str, Any]:
     """执行只读环境体检，绝不回显密码或 DSN 凭据。"""
     cfg = Settings.load(env_file)
@@ -164,7 +254,7 @@ def run_doctor(env_file: Path | None = None) -> dict[str, Any]:
     import importlib.util
 
     return {
-        "env_file": str((env_file or (PROJECT_ROOT / ".env")).resolve()),
+        "env_file": str((env_file or (get_app_root() / ".env")).resolve()),
         "fr_home": str(cfg.fr_home) if cfg.fr_home else "",
         "fr_home_exists": bool(cfg.fr_home and cfg.fr_home.is_dir()),
         "reportlets_dir": str(cfg.reportlets_dir) if cfg.reportlets_dir else "",
@@ -182,25 +272,32 @@ def run_doctor(env_file: Path | None = None) -> dict[str, Any]:
     }
 
 
-def _print_doctor(report: dict[str, Any]) -> None:
-    print("\n=== FineReport MCP 环境体检 ===")
-    print(f"- 配置文件: {report['env_file']}")
-    print(f"- FR_HOME : {report['fr_home'] or '(未设置)'} -> {'OK' if report['fr_home_exists'] else '未找到'}")
-    print(f"- 模板目录: {report['reportlets_dir'] or '(未设置)'} -> {'OK' if report['reportlets_exists'] else '未找到'}")
-    print(f"- 演示库  : {report['demo_db'] or '(未设置)'} -> {'OK' if report['demo_db_exists'] else '未找到'}")
+def format_doctor_report(report: dict[str, Any]) -> str:
     pv = report["preview_service"]
     pv_state = f"在线 (HTTP {pv.get('status')})" if pv.get("online") else "离线（请先启动设计器）"
-    print(f"- 预览服务: {pv.get('url')} -> {pv_state}")
-    print(f"- 预览鉴权: {'已配置账号' if report['preview_auth_configured'] else '未配置（无鉴权直连模式）'}")
-    print(f"- 内置门禁: 已就绪 | node={'可用' if report['node_available'] else '未安装（JS语法校验将降级）'}")
-    print(
-        f"- 可选增强: sqlalchemy={'可用' if report['sqlalchemy_available'] else '未安装'}"
-        f" | playwright={'可用' if report['playwright_available'] else '未安装'}"
-        f" | 外部只读DSN={'已配置' if report['external_readonly_dsn_configured'] else '未配置'}"
-    )
+    lines = [
+        "=== FineReport MCP 环境体检 ===",
+        f"- 配置文件: {report['env_file']}",
+        f"- FR_HOME : {report['fr_home'] or '(未设置)'} -> {'OK' if report['fr_home_exists'] else '未找到'}",
+        f"- 模板目录: {report['reportlets_dir'] or '(未设置)'} -> {'OK' if report['reportlets_exists'] else '未找到'}",
+        f"- 演示库  : {report['demo_db'] or '(未设置)'} -> {'OK' if report['demo_db_exists'] else '未找到'}",
+        f"- 预览服务: {pv.get('url')} -> {pv_state}",
+        f"- 预览鉴权: {'已配置账号' if report['preview_auth_configured'] else '未配置（无鉴权直连模式）'}",
+        f"- 内置门禁: 已就绪 | node={'可用' if report['node_available'] else '未安装（JS语法校验将降级）'}",
+        (
+            f"- 可选增强: sqlalchemy={'可用' if report['sqlalchemy_available'] else '未安装'}"
+            f" | playwright={'可用' if report['playwright_available'] else '未安装'}"
+            f" | 外部只读DSN={'已配置' if report['external_readonly_dsn_configured'] else '未配置'}"
+        ),
+    ]
     if report["datasources"]:
         ds_str = ", ".join(f"{d['name']}({d['dialect']})" for d in report["datasources"])
-        print(f"- 发现连接: {ds_str}")
+        lines.append(f"- 发现连接: {ds_str}")
+    return "\n".join(lines)
+
+
+def _print_doctor(report: dict[str, Any]) -> None:
+    print("\n" + format_doctor_report(report))
 
 
 def _prompt(label: str, default: str = "") -> str:
@@ -222,8 +319,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--password", default="", help="可选：决策平台登录密码")
     parser.add_argument("--readonly-dsn", default="", help="可选：外部数据库只读 SQLAlchemy 连接串")
     parser.add_argument("--frm-skill-dir", default="", help="可选：finereport-frm-developer 目录路径")
-    parser.add_argument("--env-file", default="", help="输出的 .env 路径（默认项目根目录 .env）")
+    parser.add_argument("--env-file", default="", help="输出的 .env 路径（默认应用根目录 .env）")
     parser.add_argument("--python", dest="python_exe", default="", help="写入 MCP 配置的 Python 解释器路径")
+    parser.add_argument("--server-exe", dest="server_exe", default="", help="可选：写入 MCP 配置的独立 EXE 路径（自动使用 --serve）")
     parser.add_argument(
         "--clients",
         default="",
@@ -234,7 +332,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--doctor", action="store_true", help="仅执行环境体检，不修改任何文件")
     args = parser.parse_args(argv)
 
-    env_path = Path(args.env_file).expanduser() if args.env_file else (PROJECT_ROOT / ".env")
+    env_path = Path(args.env_file).expanduser() if args.env_file else (get_app_root() / ".env")
     if args.doctor:
         rep = run_doctor(env_path if env_path.is_file() else None)
         _print_doctor(rep)
@@ -243,7 +341,7 @@ def main(argv: list[str] | None = None) -> int:
     existing = _parse_env_file(env_path)
     default_fr_home = args.fr_home or _detect_default_fr_home(existing)
     default_base_url = args.base_url or existing.get("FR_BASE_URL", "http://localhost:8075/webroot/decision")
-    default_python = args.python_exe or sys.executable
+    default_python = args.python_exe or ("" if (args.server_exe or getattr(sys, "frozen", False)) else sys.executable)
 
     if args.non_interactive:
         fr_home = default_fr_home
@@ -290,8 +388,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         clients = [c.strip().lower() for c in clients_raw.split(",") if c.strip()] or ["print"]
 
-    env_bak = write_env_file(
-        env_path,
+    result = apply_setup_config(
+        env_path=env_path,
         fr_home=fr_home,
         reportlets_dir=reportlets_dir,
         demo_db=demo_db,
@@ -300,37 +398,30 @@ def main(argv: list[str] | None = None) -> int:
         password=password,
         readonly_dsn=readonly_dsn,
         frm_skill_dir=frm_skill_dir,
+        clients=clients,
+        python_exe=default_python,
+        server_exe=args.server_exe,
+        config_path=Path(args.config_path).expanduser() if args.config_path else None,
     )
-    print(f"\n[OK] 已写入配置: {env_path}")
-    if env_bak:
-        print(f"     已备份原配置至: {env_bak}")
 
-    entry = _build_mcp_entry(default_python, env_path, base_url)
+    print(f"\n[OK] 已写入配置: {result['env_path']}")
+    if result["env_backup"]:
+        print(f"     已备份原配置至: {result['env_backup']}")
 
-    if args.config_path:
-        try:
-            cfg_p, bak = merge_mcp_config(Path(args.config_path).expanduser(), entry)
-            print(f"[OK] 已合并写入指定 MCP 配置: {cfg_p}")
-            if bak:
-                print(f"     已备份原文件至: {bak}")
-        except ValueError as exc:
-            print(f"[ERROR] {exc}", file=sys.stderr)
-            return 1
-    else:
-        for client in clients:
-            if client == "print":
-                print("\n--- 可复制的通用 MCP JSON（适用于小e / 其他客户端）---")
-                print(json.dumps({"mcpServers": {"finereport": entry}}, ensure_ascii=False, indent=2))
-                continue
-            try:
-                target = _client_config_path(client)
-                cfg_p, bak = merge_mcp_config(target, entry)
-                print(f"[OK] 已挂载到 {client}: {cfg_p}")
-                if bak:
-                    print(f"     已备份原文件至: {bak}")
-            except ValueError as exc:
-                print(f"[ERROR] {exc}", file=sys.stderr)
-                return 1
+    if result["errors"]:
+        for err in result["errors"]:
+            print(f"[ERROR] {err}", file=sys.stderr)
+        return 1
+
+    if not args.config_path and "print" in clients:
+        print("\n--- 可复制的通用 MCP JSON（适用于小e / 其他客户端）---")
+        print(result["snippet_json"])
+
+    for item in result["merged"]:
+        label = "指定 MCP 配置" if item["client"] == "custom" else item["client"]
+        print(f"[OK] 已挂载到 {label}: {item['path']}")
+        if item["backup"]:
+            print(f"     已备份原文件至: {item['backup']}")
 
     rep = run_doctor(env_path)
     _print_doctor(rep)

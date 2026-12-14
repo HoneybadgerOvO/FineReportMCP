@@ -1,7 +1,10 @@
 """FineReport 11.x 内置预览服务检测、token 自动鉴权、11300001 诊断与截图辅助。"""
 from __future__ import annotations
 
+import csv
+import html
 import importlib.util
+import io
 import json
 import re
 import tempfile
@@ -74,6 +77,125 @@ def _login_token(cfg: Settings, timeout: int = 10) -> str:
     ttl = max(60, int(raw_exp) - 60) if isinstance(raw_exp, (int, float)) and raw_exp > 0 else 3600
     _TOKEN_CACHE[key] = (token, time.time() + ttl)
     return token
+
+
+def _redact_log_line(line: str) -> str:
+    line = re.sub(r"(?i)(jdbc:[^\s'\"<>]+)", lambda m: re.sub(r"([?&;](?:user|username|password|pwd)=)[^&;\s]+", r"\1<REDACTED>", m.group(1)), line)
+    return re.sub(r"(?i)((?:password|pwd|token|secret)\s*[:=]\s*)[^\s,;'\"]+", r"\1<REDACTED>", line)
+
+
+def _read_fanruan_log_excerpt(cfg: Settings, rel_viewlet: str, exc_hint: str) -> list[str]:
+    if not cfg.fr_home:
+        return []
+    log_path = cfg.fr_home / "logs" / "fanruan.log"
+    if not log_path.is_file():
+        return []
+    try:
+        with log_path.open("rb") as f:
+            f.seek(0, 2)
+            size = f.tell()
+            f.seek(max(0, size - 32768))
+            tail = f.read().decode("utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+
+    recent = tail[-80:]
+    # Prefer the most recent ERROR block mentioning the viewlet or exception hint
+    anchor = -1
+    for i in range(len(recent) - 1, -1, -1):
+        line = recent[i]
+        if "ERROR" in line and (rel_viewlet in line or Path(rel_viewlet).name in line or (exc_hint and exc_hint in line)):
+            anchor = i
+            break
+    if anchor == -1:
+        for i in range(len(recent) - 1, -1, -1):
+            if "ERROR" in recent[i]:
+                anchor = i
+                break
+    if anchor == -1:
+        return []
+    block = recent[anchor : min(len(recent), anchor + 12)]
+    return [_redact_log_line(ln[:240]) for ln in block]
+
+
+def _diagnose_error_page(text: str, rel_viewlet: str, cfg: Settings) -> dict[str, Any] | None:
+    is_err = (
+        "<title>出错页面</title>" in text
+        or "TemplateFileNotFoundException" in text
+        or "com.fr.exception." in text
+        or "current state must be StartElement" in text
+        or ("IllegalStateException" in text and "com.fr." in text)
+    )
+    if not is_err:
+        return None
+
+    body_no_style = re.sub(r"<style\b[^>]*>.*?</style>", " ", text, flags=re.S | re.I)
+    body_no_script = re.sub(r"<script\b[^>]*>.*?</script>", " ", body_no_style, flags=re.S | re.I)
+    plain = html.unescape(re.sub(r"<[^>]+>", " ", body_no_script))
+    plain = re.sub(r"\s+", " ", plain).strip()
+
+    msg_m = re.search(r"非常抱歉，出错啦。\s*(.+?)\s*(?:详细信息|$)", plain)
+    message = msg_m.group(1).strip() if msg_m else plain[:240]
+
+    exc_hint = "current state must be StartElement" if "current state must be StartElement" in text else ""
+    log_excerpt = _read_fanruan_log_excerpt(cfg, rel_viewlet, exc_hint)
+    joined_log = "\n".join(log_excerpt)
+
+    if "current state must be StartElement" in (message + joined_log) and "ReportletHyperlink" in joined_log:
+        fix_hint = "ReportletHyperlink XML 解析异常：检查 </ReportletName> 后不能有空行，且必须双层 <JavaScript class=\"com.fr.js.ReportletHyperlink\"> 嵌套；建议改用 fr_edit_cpt_grid / fr_build_cpt 生成超链"
+    elif "current state must be StartElement" in (message + joined_log):
+        fix_hint = "FineReport StAX 读取 XML 失败：检查是否存在空行、畸形 <O> 标签或用 fr_validate_template 排查 XML 语义检查"
+    elif "TemplateFileNotFoundException" in (message + joined_log):
+        fix_hint = "模板文件未找到或 XML 读取被中断，检查 viewlet 路径与文件是否损坏"
+    else:
+        fix_hint = "FineReport 返回出错页面，请根据 log_excerpt 与 XML 语义检查排查数据集、单元格公式或超链"
+
+    return {
+        "error_type": "FineReportErrorPage",
+        "message": message[:300],
+        "log_excerpt": log_excerpt,
+        "fix_hint": fix_hint,
+    }
+
+
+def _analyze_csv_preview(text: str) -> dict[str, Any]:
+    rows = list(csv.reader(io.StringIO(text)))
+    row_count = len(rows)
+    col_count = max((len(r) for r in rows), default=0)
+    non_empty_rows = sum(1 for r in rows if any(c.strip() for c in r))
+
+    err_tokens = ("#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "NaN", "Infinity", "11300001", "Exception")
+    error_cells: list[dict[str, Any]] = []
+    subtotal_row_count = 0
+    for ri, row in enumerate(rows, 1):
+        row_joined = " ".join(c for c in row[:12] if c)
+        if any(k in row_joined for k in ("小计", "合计", "总计")):
+            subtotal_row_count += 1
+        for ci, val in enumerate(row, 1):
+            if any(tok in val for tok in err_tokens):
+                if len(error_cells) < 10:
+                    error_cells.append({"row": ri, "col": ci, "value": val[:60]})
+
+    warnings: list[str] = []
+    if row_count <= 2 or non_empty_rows == 0:
+        warnings.append("CSV 仅包含极少行或为空，请检查默认参数/日期范围/数据连接是否匹配")
+    if error_cells:
+        warnings.append(f"检测到 {len(error_cells)}+ 处公式/运行异常值（如 #DIV/0!），请补充 IF(x=0,0,...) 分母保护")
+    if non_empty_rows > 8 and subtotal_row_count >= max(3, non_empty_rows // 2):
+        warnings.append(
+            "小计/合计行数量接近数据行总数，疑似分组列设置了 <Attr divideMode=\"1\"/>（列表模式）导致未合并分组"
+        )
+
+    return {
+        "row_count": row_count,
+        "non_empty_rows": non_empty_rows,
+        "col_count": col_count,
+        "subtotal_row_count": subtotal_row_count,
+        "error_cells": error_cells,
+        "warnings": warnings,
+        "head_rows": [r[:12] for r in rows[:5]],
+        "tail_rows": [r[:12] for r in rows[-3:]] if row_count > 5 else [],
+    }
 
 
 def _diagnose_11300001(body: str) -> dict[str, str] | None:
@@ -194,7 +316,8 @@ def preview_check(
         }
 
     diag = _diagnose_11300001(text)
-    ok = (200 <= status < 300) and not redirected_login and diag is None
+    err_page = _diagnose_error_page(text, rel, cfg)
+    ok = (200 <= status < 300) and not redirected_login and diag is None and err_page is None
 
     result: dict[str, Any] = {
         "ok": ok,
@@ -206,9 +329,10 @@ def preview_check(
         "final_url": _redact_url_token(final_url),
         "redirected_to_login": redirected_login,
         "diagnosis_11300001": diag,
+        "error_page": err_page,
     }
 
-    if fmt == "json" and not redirected_login and diag is None:
+    if fmt == "json" and ok:
         try:
             payload = json.loads(text)
             result["json_type"] = type(payload).__name__
@@ -223,8 +347,22 @@ def preview_check(
             else:
                 result["json_parse_error"] = True
             result["body_preview"] = text[:300]
+    elif fmt == "csv" and ok:
+        csv_sum = _analyze_csv_preview(text)
+        result["csv_summary"] = csv_sum
+        result["has_formula_errors"] = bool(csv_sum["error_cells"])
+        if csv_sum["error_cells"]:
+            result["next_action"] = "存在公式异常单元格（见 csv_summary.error_cells），请使用 fr_edit_cpt_grid 修改公式并重跑校验"
+        elif csv_sum["warnings"]:
+            result["next_action"] = csv_sum["warnings"][0]
+        else:
+            result["next_action"] = "CSV 数据校验正常，未发现公式错误或异常空表"
     else:
         result["body_preview"] = text[:300]
+        if diag:
+            result["next_action"] = diag["diagnosis"]
+        elif err_page:
+            result["next_action"] = err_page["fix_hint"]
 
     return result
 
